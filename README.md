@@ -220,6 +220,12 @@ timeout = 1800
 poll_interval = 30
 ```
 
+Gemini has a separate 30-second deadline for creating the interaction. A startup
+HTTP 429 returns `rate_limited` without retrying, with a `Retry-After` hint when
+available. If the deadline expires first, `startup_timeout` means no task ID was
+received; it does not establish whether Gemini accepted the request. The `timeout`
+setting above applies to polling after a task ID arrives.
+
 Gemini Deep Research agent IDs supported by this project:
 
 | Agent ID | Intended use |

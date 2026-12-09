@@ -7,6 +7,8 @@ Gemini provider backend.
 import asyncio
 import time
 import warnings
+from datetime import timezone
+from email.utils import format_datetime, parsedate_to_datetime
 from typing import Any
 
 from deep_research_mcp.async_utils import run_blocking
@@ -23,6 +25,7 @@ from .base import ResearchBackend, TaskStartedCallback
 GEMINI_DEEP_RESEARCH_AGENT = "deep-research-preview-04-2026"
 GEMINI_API_VERSION = "v1beta"
 GEMINI_API_REVISION = "2026-05-20"
+GEMINI_STARTUP_TIMEOUT = 30
 GEMINI_TERMINAL_STATUSES = {"completed", "failed", "cancelled", "incomplete"}
 
 
@@ -119,15 +122,23 @@ class GeminiResearchBackend(ResearchBackend):
             )
 
         request_input = self._combine_system_prompt(query, system_prompt)
-        interaction = await run_blocking(
-            self.gemini_interactions.create,
-            agent=self.config.model or GEMINI_DEEP_RESEARCH_AGENT,
-            background=True,
-            stream=False,
-            input=request_input,
-            store=True,
-            extra_headers=self._api_revision_headers(),
-        )
+        try:
+            async with asyncio.timeout(GEMINI_STARTUP_TIMEOUT):
+                interaction = await self._create_interaction(request_input)
+        except TimeoutError:
+            return ResearchResult.failed(
+                message="Gemini startup timed out before a task ID was received.",
+                error_code="startup_timeout",
+            )
+        except Exception as error:
+            if getattr(error, "status_code", None) != 429:
+                raise
+            headers = getattr(getattr(error, "response", None), "headers", {})
+            return ResearchResult.failed(
+                message="Gemini returned HTTP 429 before providing a task ID."
+                + self._retry_hint(headers.get("Retry-After")),
+                error_code="rate_limited",
+            )
         task_id = getattr(interaction, "id", None)
         if not isinstance(task_id, str) or not task_id:
             raise ResearchError("Gemini did not return a research task ID")
@@ -137,6 +148,41 @@ class GeminiResearchBackend(ResearchBackend):
             await on_task_started(task_id)
         final_interaction = await self._wait_for_completion(task_id)
         return self.extract_results(final_interaction)
+
+    async def _create_interaction(self, request_input: str) -> Any:
+        from google import genai
+        from google.genai import types
+
+        # Exclude 429 from SDK retries for create only; polling keeps its defaults.
+        options = types.HttpOptions(
+            base_url=self.config.base_url,
+            api_version=GEMINI_API_VERSION,
+            retry_options=types.HttpRetryOptions(attempts=1, http_status_codes=[503]),
+        )
+        with genai.Client(api_key=self.config.api_key, http_options=options) as client:
+            async with client.aio as aio:
+                return await aio.interactions.create(
+                    agent=self.config.model or GEMINI_DEEP_RESEARCH_AGENT,
+                    background=True,
+                    stream=False,
+                    input=request_input,
+                    store=True,
+                    extra_headers=self._api_revision_headers(),
+                )
+
+    @staticmethod
+    def _retry_hint(value: str | None) -> str:
+        if not value or len(value) > 64:
+            return ""
+        if value.isascii() and value.isdecimal():
+            return f" Retry after {int(value)} seconds."
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is not None:
+                return f" Retry at {format_datetime(date.astimezone(timezone.utc), usegmt=True)}."
+        except (ValueError, TypeError, OverflowError):
+            pass
+        return ""
 
     async def _wait_for_completion(self, task_id: str):
         """Poll Gemini Interactions until completion or timeout."""
