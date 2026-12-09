@@ -7,8 +7,7 @@ Gemini provider backend.
 import asyncio
 import time
 import warnings
-from datetime import timezone
-from email.utils import format_datetime, parsedate_to_datetime
+
 from typing import Any
 
 from deep_research_mcp.async_utils import run_blocking
@@ -134,11 +133,7 @@ class GeminiResearchBackend(ResearchBackend):
             if getattr(error, "status_code", None) != 429:
                 raise
             headers = getattr(getattr(error, "response", None), "headers", {})
-            return ResearchResult.failed(
-                message="Gemini returned HTTP 429 before providing a task ID."
-                + self._retry_hint(headers.get("Retry-After")),
-                error_code="rate_limited",
-            )
+            return ResearchResult.rate_limited("Gemini", headers.get("Retry-After"))
         task_id = getattr(interaction, "id", None)
         if not isinstance(task_id, str) or not task_id:
             raise ResearchError("Gemini did not return a research task ID")
@@ -169,20 +164,6 @@ class GeminiResearchBackend(ResearchBackend):
                     store=True,
                     extra_headers=self._api_revision_headers(),
                 )
-
-    @staticmethod
-    def _retry_hint(value: str | None) -> str:
-        if not value or len(value) > 64:
-            return ""
-        if value.isascii() and value.isdecimal():
-            return f" Retry after {int(value)} seconds."
-        try:
-            date = parsedate_to_datetime(value)
-            if date.tzinfo is not None:
-                return f" Retry at {format_datetime(date.astimezone(timezone.utc), usegmt=True)}."
-        except (ValueError, TypeError, OverflowError):
-            pass
-        return ""
 
     async def _wait_for_completion(self, task_id: str):
         """Poll Gemini Interactions until completion or timeout."""

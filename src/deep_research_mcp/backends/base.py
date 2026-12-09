@@ -7,10 +7,25 @@ Shared backend interface definitions.
 import logging
 from collections.abc import Awaitable, Callable
 
+import httpx
+
 from deep_research_mcp.config import ResearchConfig
 from deep_research_mcp.results import ResearchResult, ResearchTaskStatus
 
 TaskStartedCallback = Callable[[str], Awaitable[None]]
+
+
+def http_rate_limit(
+    provider: str, error: Exception, task_id: str | None = None
+) -> ResearchResult | None:
+    """A rejected submission has no confirmed ID; a rejected poll retains it."""
+    if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 429:
+        return ResearchResult.rate_limited(
+            provider,
+            error.response.headers.get("Retry-After"),
+            task_id if error.request.method == "GET" else None,
+        )
+    return None
 
 
 class ResearchBackend:

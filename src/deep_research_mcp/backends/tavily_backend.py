@@ -15,7 +15,7 @@ from deep_research_mcp.results import (
     ResearchTaskStatus,
 )
 
-from .base import ResearchBackend, TaskStartedCallback
+from .base import ResearchBackend, TaskStartedCallback, http_rate_limit
 
 
 class TavilyResearchBackend(ResearchBackend):
@@ -67,6 +67,8 @@ class TavilyResearchBackend(ResearchBackend):
                 f"use research_status with task ID {task_id} to retrieve the result later"
             )
         except (ResearchError, httpx.HTTPError) as error:
+            if limited := http_rate_limit("Tavily", error, task_id):
+                return limited
             return ResearchResult.failed(message=str(error), task_id=task_id)
 
     async def get_task_status(self, task_id: str) -> ResearchTaskStatus:

@@ -19,7 +19,7 @@ from deep_research_mcp.results import (
     ResearchTaskStatus,
 )
 
-from .base import ResearchBackend, TaskStartedCallback
+from .base import ResearchBackend, TaskStartedCallback, http_rate_limit
 
 
 class GnosisResearchBackend(ResearchBackend):
@@ -83,6 +83,8 @@ class GnosisResearchBackend(ResearchBackend):
                 ),
             )
         except (ResearchError, httpx.HTTPError, OSError, ValueError) as error:
+            if limited := http_rate_limit("Gnosis", error, task_id):
+                return limited
             return ResearchResult.failed(task_id=task_id, message=str(error))
 
     def _load_options(self) -> dict[str, Any]:

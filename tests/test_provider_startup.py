@@ -1,4 +1,4 @@
-"""Exercise Gemini interaction creation over real MCP stdio and loopback HTTP."""
+"""Exercise provider submissions over real MCP stdio and loopback HTTP."""
 
 import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,19 +15,23 @@ from mcp import ClientSession, StdioServerParameters, stdio_client
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case,retry_after",
+    "backend,case,retry_after",
     [
-        ("completed", None),
-        ("missing-id", None),
-        ("rate-limited", None),
-        ("rate-limited", "17"),
-        ("rate-limited", "Wed, 21 Oct 2037 07:28:00 GMT"),
-        ("rate-limited", "private-header-marker"),
-        pytest.param("stalled", None, marks=pytest.mark.slow),
+        ("gemini", "completed", None),
+        ("gemini", "missing-id", None),
+        ("gemini", "rate-limited", None),
+        ("gemini", "rate-limited", "Wed, 21 Oct 2037 07:28:00 GMT"),
+        ("gemini", "rate-limited", "private-header-marker"),
+        *(
+            (provider, "rate-limited", "17")
+            for provider in ("gemini", "openai", "chat", "tavily", "gnosis", "dr-tulu")
+        ),
+        pytest.param("gemini", "stalled", None, marks=pytest.mark.slow),
+        pytest.param("openai", "stalled", None, marks=pytest.mark.slow),
     ],
 )
-async def test_gemini_create_over_stdio(
-    tmp_path: Path, case: str, retry_after: str | None
+async def test_provider_create_over_stdio(
+    tmp_path: Path, backend: str, case: str, retry_after: str | None
 ) -> None:
     calls: list[tuple[str, str]] = []
     release = threading.Event()
@@ -78,14 +82,35 @@ async def test_gemini_create_over_stdio(
         thread = threading.Thread(target=http.serve_forever, daemon=True)
         thread.start()
         try:
+            provider = "openai" if backend == "chat" else backend
+            base_url = f"http://127.0.0.1:{http.server_port}"
+            options = tmp_path / "options.json"
+            if provider == "gnosis":
+                options.write_text(
+                    json.dumps(
+                        {
+                            "llm": {
+                                "model_name": "local",
+                                "base_url": base_url,
+                                "api_key": "dummy",
+                            }
+                        }
+                    ),
+                    encoding="utf-8",
+                )
             params = StdioServerParameters(
                 command=sys.executable,
                 args=["-m", "deep_research_mcp.mcp_server"],
                 env={
                     "HOME": str(tmp_path),
-                    "RESEARCH_PROVIDER": "gemini",
+                    "RESEARCH_PROVIDER": provider,
+                    "RESEARCH_API_STYLE": (
+                        "chat_completions" if backend == "chat" else "responses"
+                    ),
+                    "RESEARCH_GNOSIS_CONFIG_PATH": str(options),
+                    "RESEARCH_GNOSIS_OUTPUT_DIR": str(tmp_path),
                     "RESEARCH_API_KEY": "loopback-only-key",
-                    "RESEARCH_BASE_URL": f"http://127.0.0.1:{http.server_port}",
+                    "RESEARCH_BASE_URL": base_url,
                 },
                 cwd=Path(__file__).resolve().parents[1],
             )
@@ -104,7 +129,14 @@ async def test_gemini_create_over_stdio(
             http.shutdown()
             thread.join()
 
-    path = "/v1beta/interactions"
+    path = {
+        "gemini": "/v1beta/interactions",
+        "openai": "/responses",
+        "chat": "/chat/completions",
+        "tavily": "/research",
+        "gnosis": "/runs",
+        "dr-tulu": "/chat",
+    }[backend]
     assert calls == [("POST", path)] + (
         [("GET", f"{path}/job-29")] if case == "completed" else []
     )
@@ -131,7 +163,7 @@ async def test_gemini_create_over_stdio(
         assert message == "Gemini did not return a research task ID"
     else:
         assert data["error_code"] == "rate_limited"
-        assert "gemini" in message.lower() and "429" in message
+        assert provider in message.lower() and "429" in message
         if retry_after == "17":
             assert "17 seconds" in message.lower() and "retry" in message.lower()
         elif retry_after and retry_after.endswith("GMT"):

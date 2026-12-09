@@ -10,8 +10,7 @@ import time
 import uuid
 from typing import Any
 
-import httpx
-from openai import AuthenticationError, OpenAI
+from openai import AsyncOpenAI, AuthenticationError, OpenAI, RateLimitError, Timeout
 from openai.types.chat import ChatCompletionMessageParam
 from tenacity import (
     retry,
@@ -32,6 +31,7 @@ from deep_research_mcp.results import (
 from .base import ResearchBackend, TaskStartedCallback
 
 MISSING_OPENAI_API_KEY_PLACEHOLDER = "missing-openai-api-key"
+OPENAI_STARTUP_TIMEOUT = 30
 
 GPT_5_RESEARCH_MODEL_PATTERN = re.compile(
     r"^gpt-5(?:\.(?P<minor>\d+))?"
@@ -55,7 +55,7 @@ class OpenAIResearchBackend(ResearchBackend):
         client_kwargs["api_key"] = config.api_key or MISSING_OPENAI_API_KEY_PLACEHOLDER
         if config.base_url:
             client_kwargs["base_url"] = config.base_url
-        client_kwargs["timeout"] = httpx.Timeout(config.timeout, connect=10.0)
+        client_kwargs["timeout"] = Timeout(config.timeout, connect=10.0)
         self.client = OpenAI(**client_kwargs)
 
     async def research(
@@ -72,10 +72,25 @@ class OpenAIResearchBackend(ResearchBackend):
             )
 
         try:
-            response = await self._create_research_task(
+            create_kwargs = self._build_responses_create_kwargs(
                 self._build_input_messages(query, system_prompt),
                 self._build_tools(include_code_interpreter),
             )
+            budget = OPENAI_STARTUP_TIMEOUT if create_kwargs.get("background") else None
+            try:
+                async with asyncio.timeout(budget):
+                    response = await self._create_research_task(create_kwargs)
+            except TimeoutError:
+                if budget is None:
+                    raise
+                return ResearchResult.failed(
+                    message="OpenAI startup timed out before a task ID was received.",
+                    error_code="startup_timeout",
+                )
+            except RateLimitError as error:
+                return ResearchResult.rate_limited(
+                    "OpenAI", error.response.headers.get("Retry-After")
+                )
             if on_task_started:
                 await on_task_started(response.id)
             final_response = await self._wait_for_completion(response.id)
@@ -188,6 +203,10 @@ class OpenAIResearchBackend(ResearchBackend):
                 response, time.time() - start_time
             )
         except Exception as error:
+            if isinstance(error, RateLimitError):
+                return ResearchResult.rate_limited(
+                    "OpenAI", error.response.headers.get("Retry-After")
+                )
             self.logger.error(f"Chat Completions research error: {error}")
             return ResearchResult.failed(
                 message=str(error),
@@ -198,7 +217,7 @@ class OpenAIResearchBackend(ResearchBackend):
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=4, max=10),
-        retry=retry_if_not_exception_type(AuthenticationError),
+        retry=retry_if_not_exception_type((AuthenticationError, RateLimitError)),
         reraise=True,
     )
     def _create_chat_completions_request(
@@ -208,7 +227,7 @@ class OpenAIResearchBackend(ResearchBackend):
         kwargs: dict[str, Any] = {"model": self.config.model, "messages": messages}
         if self.config.reasoning_effort is not None:
             kwargs["reasoning_effort"] = self.config.reasoning_effort
-        return self.client.chat.completions.create(**kwargs)
+        return self.client.with_options(max_retries=0).chat.completions.create(**kwargs)
 
     def _extract_chat_completions_results(
         self, response, elapsed_time: float
@@ -305,18 +324,20 @@ class OpenAIResearchBackend(ResearchBackend):
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=4, max=10),
-        retry=retry_if_not_exception_type(AuthenticationError),
+        retry=retry_if_not_exception_type(
+            (AuthenticationError, RateLimitError, asyncio.CancelledError)
+        ),
         reraise=True,
     )
-    async def _create_research_task(
-        self, input_messages: list[dict[str, Any]], tools: list[dict[str, Any]]
-    ):
+    async def _create_research_task(self, create_kwargs: dict[str, Any]):
         """Create a background Responses API research task."""
-        create_kwargs = self._build_responses_create_kwargs(input_messages, tools)
-        response = await run_blocking(
-            self.client.responses.create,
-            **create_kwargs,
-        )
+        async with AsyncOpenAI(
+            api_key=self.client.api_key,
+            base_url=self.client.base_url,
+            timeout=self.client.timeout,
+            max_retries=0,
+        ) as client:
+            response = await client.responses.create(**create_kwargs)
         self.logger.info(f"Research task started: {response.id}")
         return response
 

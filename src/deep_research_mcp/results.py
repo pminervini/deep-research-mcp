@@ -5,6 +5,8 @@ Structured result models for research, task status, and backend discovery.
 """
 
 from dataclasses import dataclass, field
+from datetime import timezone
+from email.utils import format_datetime, parsedate_to_datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -59,6 +61,27 @@ class ResearchResult:
             message=message,
             execution_time=execution_time,
         )
+
+    @classmethod
+    def rate_limited(
+        cls, provider: str, retry_after: str | None, task_id: str | None = None
+    ) -> "ResearchResult":
+        """Report only the status and a validated retry hint, never the error body."""
+        message = f"{provider} returned HTTP 429."
+        if retry_after and len(retry_after) <= 64:
+            if retry_after.isascii() and retry_after.isdecimal():
+                message += f" Retry after {int(retry_after)} seconds."
+            else:
+                try:
+                    date = parsedate_to_datetime(retry_after)
+                    if date.tzinfo is not None:
+                        utc = format_datetime(
+                            date.astimezone(timezone.utc), usegmt=True
+                        )
+                        message += f" Retry at {utc}."
+                except (ValueError, TypeError, OverflowError):
+                    pass
+        return cls.failed(message=message, error_code="rate_limited", task_id=task_id)
 
     @classmethod
     def failed(

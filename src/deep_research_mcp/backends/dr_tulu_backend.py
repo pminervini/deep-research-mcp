@@ -15,7 +15,7 @@ from deep_research_mcp.results import (
     ResearchTaskStatus,
 )
 
-from .base import ResearchBackend, TaskStartedCallback
+from .base import ResearchBackend, TaskStartedCallback, http_rate_limit
 
 
 class DrTuluResearchBackend(ResearchBackend):
@@ -54,6 +54,8 @@ class DrTuluResearchBackend(ResearchBackend):
                 execution_time=time.time() - start_time,
             )
         except Exception as error:
+            if limited := http_rate_limit("DR-Tulu", error):
+                return limited
             self.logger.error(f"Dr Tulu research error: {error}")
             return ResearchResult.failed(
                 message=str(error),

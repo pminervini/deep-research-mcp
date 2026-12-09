@@ -158,7 +158,7 @@ The project is composed of four main layers:
 -   **Purpose**: Implements OpenAI Responses API and Chat Completions execution paths.
 -   **Key Functionality**:
     -   `research()`: Routes between Responses API and Chat Completions mode based on `api_style`.
-    -   `_create_research_task()`: Starts an OpenAI background research task (Responses API) with retry logic.
+    -   `_create_research_task()`: Submits the Responses request. Background submission has a 30-second wall-clock deadline across attempts, separate from polling. Neither OpenAI submission path retries HTTP 429.
     -   `_wait_for_completion()`: Polls the Responses API task until completion, failure, or timeout.
     -   `_extract_openai_results()`: Parses final OpenAI response and extracts report, citations, and metadata.
     -   `_run_chat_completions_research()`: Runs research via the Chat Completions API.

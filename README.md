@@ -220,11 +220,15 @@ timeout = 1800
 poll_interval = 30
 ```
 
-Gemini has a separate 30-second deadline for creating the interaction. A startup
-HTTP 429 returns `rate_limited` without retrying, with a `Retry-After` hint when
-available. If the deadline expires first, `startup_timeout` means no task ID was
-received; it does not establish whether Gemini accepted the request. The `timeout`
-setting above applies to polling after a task ID arrives.
+Gemini and background OpenAI Responses have a separate 30-second submission
+deadline. `startup_timeout` means no task ID was received, not that the provider
+rejected the job. The research timeout still applies to polling; the submission
+deadline does not shorten foreground research or Chat Completions.
+
+Across providers, an explicit startup HTTP 429 returns `rate_limited` without a
+retry or task ID. A valid `Retry-After` is included without exposing the provider's
+error body. Gnosis retains its proposed ID on an ambiguous transport failure so
+the caller can check whether the service accepted the run.
 
 Gemini Deep Research agent IDs supported by this project:
 

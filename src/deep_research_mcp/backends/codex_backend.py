@@ -31,7 +31,7 @@ from deep_research_mcp.results import (
     ResearchTaskStatus,
 )
 
-from .base import ResearchBackend, TaskStartedCallback
+from .base import ResearchBackend, TaskStartedCallback, http_rate_limit
 
 CODEX_RESEARCH_INSTRUCTIONS = """
 You are a deep research assistant. Investigate the user's question with web
@@ -162,6 +162,8 @@ class CodexResearchBackend(ResearchBackend):
                 execution_time=time.time() - start_time,
             )
         except (CodexAuthError, CodexBackendError, httpx.HTTPError) as error:
+            if limited := http_rate_limit("OpenAI Codex", error):
+                return limited
             self.logger.error(f"OpenAI Codex research failed: {error}")
             return ResearchResult.failed(
                 message=str(error),
@@ -312,7 +314,8 @@ class CodexResearchBackend(ResearchBackend):
                     refreshed = True
                     continue
                 if response.is_error:
-                    await response.aread()
+                    if response.status_code != 429:
+                        await response.aread()
                     self._raise_http_error(response, "start Codex research")
                 return await self._consume_sse(response)
 
@@ -499,6 +502,8 @@ class CodexResearchBackend(ResearchBackend):
     def _raise_http_error(response: httpx.Response, action: str) -> None:
         if not response.is_error:
             return
+        if response.status_code == 429:
+            response.raise_for_status()
         detail = _response_error_detail(response)
         suffix = f": {detail}" if detail else ""
         if response.status_code == 403:
@@ -507,11 +512,7 @@ class CodexResearchBackend(ResearchBackend):
                 f"endpoint may not accept its originator{suffix}",
                 code="access_denied",
             )
-        if response.status_code == 429:
-            raise CodexBackendError(
-                f"OpenAI Codex rate or subscription limit reached{suffix}",
-                code="rate_limited",
-            )
+
         if response.status_code == 401:
             raise CodexBackendError(
                 f"OpenAI Codex authentication failed{suffix}",

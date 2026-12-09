@@ -418,6 +418,10 @@ async def test_codex_backend_reports_protocol_and_limit_failures(
 
     assert result.status == "failed"
     assert result.error_code == error_code
+    if error_code == "rate_limited":
+        assert result.message == "OpenAI Codex returned HTTP 429."
+        assert result.task_id is None
+        assert state["response_calls"] == 1
 
 
 @pytest.mark.asyncio
