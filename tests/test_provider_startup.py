@@ -1,15 +1,16 @@
 """Exercise provider submissions over real MCP stdio and loopback HTTP."""
 
 import asyncio
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
-import sys
+
 import threading
 import time
 
 import pytest
-from mcp import ClientSession, StdioServerParameters, stdio_client
+
+from tests.transport_utils import loopback, mcp_session
 
 
 @pytest.mark.integration
@@ -64,70 +65,39 @@ async def test_provider_create_over_stdio(
 
         def do_GET(self) -> None:
             calls.append((self.command, self.path.partition("?")[0]))
-            self.reply(
-                200,
-                {
-                    "id": "job-29",
-                    "status": "completed",
-                    "steps": [
-                        {
-                            "type": "model_output",
-                            "content": [{"type": "text", "text": report}],
-                        }
-                    ],
-                },
-            )
+            content = [{"type": "text", "text": report}]
+            steps = [{"type": "model_output", "content": content}]
+            self.reply(200, {"id": "job-29", "status": "completed", "steps": steps})
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as http:
-        thread = threading.Thread(target=http.serve_forever, daemon=True)
-        thread.start()
-        try:
-            provider = "openai" if backend == "chat" else backend
-            base_url = f"http://127.0.0.1:{http.server_port}"
+    provider = "openai" if backend == "chat" else backend
+    with loopback(Handler) as base_url:
+        env = {
+            "HOME": str(tmp_path),
+            "RESEARCH_BASE_URL": base_url,
+            "RESEARCH_PROVIDER": provider,
+            "RESEARCH_API_STYLE": (
+                "chat_completions" if backend == "chat" else "responses"
+            ),
+            "RESEARCH_API_KEY": "loopback-only-key",
+        }
+        if provider == "gnosis":
             options = tmp_path / "options.json"
-            if provider == "gnosis":
-                options.write_text(
-                    json.dumps(
-                        {
-                            "llm": {
-                                "model_name": "local",
-                                "base_url": base_url,
-                                "api_key": "dummy",
-                            }
-                        }
-                    ),
-                    encoding="utf-8",
-                )
-            params = StdioServerParameters(
-                command=sys.executable,
-                args=["-m", "deep_research_mcp.mcp_server"],
-                env={
-                    "HOME": str(tmp_path),
-                    "RESEARCH_PROVIDER": provider,
-                    "RESEARCH_API_STYLE": (
-                        "chat_completions" if backend == "chat" else "responses"
-                    ),
-                    "RESEARCH_GNOSIS_CONFIG_PATH": str(options),
-                    "RESEARCH_GNOSIS_OUTPUT_DIR": str(tmp_path),
-                    "RESEARCH_API_KEY": "loopback-only-key",
-                    "RESEARCH_BASE_URL": base_url,
-                },
-                cwd=Path(__file__).resolve().parents[1],
+            llm = {"model_name": "local", "base_url": base_url, "api_key": "dummy"}
+            options.write_text(json.dumps({"llm": llm}), encoding="utf-8")
+            env.update(
+                RESEARCH_GNOSIS_CONFIG_PATH=str(options),
+                RESEARCH_GNOSIS_OUTPUT_DIR=str(tmp_path),
             )
-            async with asyncio.timeout(60), stdio_client(params) as (reader, writer):
-                async with ClientSession(reader, writer) as session:
-                    await session.initialize()
-                    started = time.monotonic()
-                    async with asyncio.timeout(38 if case == "stalled" else 10):
-                        response = await session.call_tool(
-                            "deep_research", {"query": "Example"}
-                        )
-                    elapsed = time.monotonic() - started
-                    release.set()
+        try:
+            async with asyncio.timeout(60), mcp_session(env) as session:
+                started = time.monotonic()
+                async with asyncio.timeout(38 if case == "stalled" else 10):
+                    response = await session.call_tool(
+                        "deep_research", {"query": "Example"}
+                    )
+                elapsed = time.monotonic() - started
         finally:
             release.set()
-            http.shutdown()
-            thread.join()
 
     path = {
         "gemini": "/v1beta/interactions",

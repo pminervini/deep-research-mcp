@@ -1,10 +1,9 @@
 """Tests for HTTP OAuth access-token verification."""
 
 import json
-import threading
 import time
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 
 import jwt
 import pytest
@@ -14,6 +13,7 @@ from mcp.server.fastmcp import FastMCP
 from starlette.testclient import TestClient
 
 from deep_research_mcp.auth import AuthKitTokenVerifier, load_http_auth
+from tests.transport_utils import loopback
 
 RESOURCE_URL = "http://127.0.0.1:8080/mcp"
 KEY_ID = "test-key"
@@ -31,17 +31,8 @@ def authkit_signing_material(tmp_path):
     jwks_path.write_text(json.dumps({"keys": [public_jwk]}), encoding="utf-8")
 
     handler = partial(SimpleHTTPRequestHandler, directory=str(tmp_path))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
-    try:
-        host, port = server.server_address
-        yield f"http://{host}:{port}", private_key
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
+    with loopback(handler) as base_url:
+        yield base_url, private_key
 
 
 def _encode_token(private_key, issuer_url: str, **claim_overrides) -> str:

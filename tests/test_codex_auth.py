@@ -5,11 +5,10 @@
 from __future__ import annotations
 
 import asyncio
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import stat
-import threading
 import time
 from urllib.parse import parse_qs
 
@@ -23,6 +22,7 @@ from deep_research_mcp.codex_auth import (
     CodexTokens,
 )
 from tests.codex_test_utils import _jwt
+from tests.transport_utils import loopback
 
 
 @pytest.fixture
@@ -118,13 +118,7 @@ def codex_oauth_server():
             self.end_headers()
             self.wfile.write(payload)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), CodexOAuthHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
-    try:
-        host, port = server.server_address
-        base_url = f"http://{host}:{port}"
+    with loopback(CodexOAuthHandler) as base_url:
         endpoints = CodexAuthEndpoints(
             user_code_url=f"{base_url}/device-user-code",
             device_token_url=f"{base_url}/device-token",
@@ -133,10 +127,6 @@ def codex_oauth_server():
             redirect_uri=f"{base_url}/callback",
         )
         yield endpoints, state
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
 
 
 @pytest.mark.asyncio

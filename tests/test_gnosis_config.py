@@ -5,15 +5,13 @@
 from pathlib import Path
 import json
 import os
-import sys
 
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
 import pytest
 from textual.widgets import Input, Select
 
 from deep_research_mcp.cli import build_parser, check_backend_flags, load_config
 from deep_research_mcp.config import ResearchConfig
+from tests.transport_utils import mcp_session
 from tests.tui_test_utils import load_tui_module
 
 
@@ -138,28 +136,17 @@ async def test_gnosis_named_backend_is_discoverable_over_stdio(tmp_path: Path) -
         f'gnosis_output_dir = "{tmp_path}"\n',
         encoding="utf-8",
     )
-    params = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "deep_research_mcp.mcp_server"],
-        cwd=Path(__file__).resolve().parents[1],
-        env={"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "")},
-    )
-    async with stdio_client(params) as (reader, writer):
-        async with ClientSession(reader, writer) as session:
-            await session.initialize()
-            result = await session.call_tool("list_backends", {})
-            assert not result.isError
-            text = "\n".join(
-                item.text for item in result.content if item.type == "text"
-            )
-            payload = result.structuredContent
-            assert payload is not None
-            assert json.loads(text) == payload
-            assert payload["error"] is None
-            backend = next(
-                item for item in payload["backends"] if item["name"] == "gnosis"
-            )
-            assert backend["provider"] == "gnosis"
-            assert backend["model"] == "gnosis"
-            assert backend["run_options_present"] is False
-            assert backend["shared_output_present"] is True
+    env = {"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "")}
+    async with mcp_session(env) as session:
+        result = await session.call_tool("list_backends", {})
+        assert not result.isError
+        text = "\n".join(item.text for item in result.content if item.type == "text")
+        payload = result.structuredContent
+        assert payload is not None
+        assert json.loads(text) == payload
+        assert payload["error"] is None
+        backend = next(item for item in payload["backends"] if item["name"] == "gnosis")
+        assert backend["provider"] == "gnosis"
+        assert backend["model"] == "gnosis"
+        assert backend["run_options_present"] is False
+        assert backend["shared_output_present"] is True

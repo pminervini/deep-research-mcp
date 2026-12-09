@@ -4,11 +4,10 @@
 
 from __future__ import annotations
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import logging
 from pathlib import Path
-import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -25,6 +24,7 @@ from deep_research_mcp.codex_auth import (
 )
 from deep_research_mcp.config import OPENAI_CODEX_BASE_URL, ResearchConfig
 from tests.codex_test_utils import _jwt
+from tests.transport_utils import loopback
 
 
 def _sse(*events: dict[str, object] | str) -> bytes:
@@ -212,17 +212,8 @@ def codex_backend_server():
             self.end_headers()
             self.wfile.write(payload)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), CodexBackendHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
-    try:
-        host, port = server.server_address
-        yield f"http://{host}:{port}", state
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
+    with loopback(CodexBackendHandler) as base_url:
+        yield base_url, state
 
 
 def _write_auth(
