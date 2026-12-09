@@ -181,11 +181,6 @@ class CodexResearchBackend(ResearchBackend):
             ),
         )
 
-    async def get_task_result(self, task_id: str) -> ResearchResult | None:
-        """Direct Codex streams are not persisted for later retrieval."""
-        del task_id
-        return None
-
     async def _resolve_model(
         self, client: httpx.AsyncClient, tokens: CodexTokens
     ) -> tuple[str, CodexTokens]:
